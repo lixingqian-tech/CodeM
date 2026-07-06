@@ -161,6 +161,11 @@ model Guild {
 
   members Player[]
 
+  // Guild War 关系
+  warSignups      GuildWarSignup[]
+  attackerMatches GuildWarMatch[]  @relation("GuildWarAttacker")
+  defenderMatches GuildWarMatch[]  @relation("GuildWarDefender")
+
   @@index([leaderId])
 }
 
@@ -190,4 +195,50 @@ model RechargeProduct {
   diamonds  Int
   bonus     Int    @default(0) // 额外赠送
   active    Boolean @default(true)
+}
+
+// ============ 公会战（Guild War）— 半成品骨架 ============
+// ⚠️ 以下模型为 demo 骨架，部分字段/关系未完整，等待补全
+model GuildWarSeason {
+  id        String   @id @default(cuid())
+  name      String   // 赛季名，如 "S1 星辰之战"
+  status    String   @default("pending") // pending | active | ended
+  startsAt  DateTime
+  endsAt    DateTime
+  createdAt DateTime @default(now())
+
+  matches GuildWarMatch[]
+  signups GuildWarSignup[]
+}
+
+model GuildWarSignup {
+  id        String   @id @default(cuid())
+  seasonId  String
+  guildId   String
+  seed      Int      @default(0) // 种子排名
+  createdAt DateTime @default(now())
+
+  season GuildWarSeason @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  guild  Guild          @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([seasonId, guildId])
+}
+
+model GuildWarMatch {
+  id           String   @id @default(cuid())
+  seasonId     String
+  round        Int      // 第几轮
+  attackerGuildId String
+  defenderGuildId String
+  // TODO: 战斗结果字段未定义 —— attackerScore / defenderScore / winner / logJson
+  status       String   @default("pending") // pending | ongoing | finished
+  scheduledAt  DateTime
+  finishedAt   DateTime?
+  createdAt    DateTime @default(now())
+
+  season        GuildWarSeason @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  attackerGuild Guild          @relation("GuildWarAttacker", fields: [attackerGuildId], references: [id])
+  defenderGuild Guild          @relation("GuildWarDefender", fields: [defenderGuildId], references: [id])
+
+  @@index([seasonId, round])
 }

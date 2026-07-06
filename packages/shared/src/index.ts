@@ -133,6 +133,38 @@ export interface RechargeOrder {
   paidAt: string | null;
 }
 
+// ============ 公会战（Guild War）— 半成品骨架 ============
+export type GuildWarSeasonStatus = "pending" | "active" | "ended";
+export type GuildWarMatchStatus = "pending" | "ongoing" | "finished";
+
+export interface GuildWarSeason {
+  id: string;
+  name: string;
+  status: GuildWarSeasonStatus;
+  startsAt: string;
+  endsAt: string;
+  createdAt: string;
+}
+
+export interface GuildWarSignup {
+  id: string;
+  seasonId: string;
+  guildId: string;
+  seed: number;
+  createdAt: string;
+}
+
+export interface GuildWarMatch {
+  id: string;
+  seasonId: string;
+  round: number;
+  attackerGuildId: string;
+  defenderGuildId: string;
+  status: GuildWarMatchStatus;
+  scheduledAt: string;
+  finishedAt: string | null;
+}
+
 // ============ 通用 API 响应 ============
 export interface ApiResponse<T = unknown> {
   success: boolean;

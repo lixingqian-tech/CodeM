@@ -6,6 +6,7 @@ import { gachaRouter } from "./routes/gacha.routes.js";
 import { battleRouter } from "./routes/battle.routes.js";
 import { rankingRouter } from "./routes/ranking.routes.js";
 import { guildRouter } from "./routes/guild.routes.js";
+import { guildWarRouter } from "./routes/guildwar.routes.js";
 import { rechargeRouter } from "./routes/recharge.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
 
@@ -25,6 +26,7 @@ export function createApp() {
   app.use("/api/battle", battleRouter);
   app.use("/api/ranking", rankingRouter);
   app.use("/api/guilds", guildRouter);
+  app.use("/api/guild-war", guildWarRouter);
   app.use("/api/recharge", rechargeRouter);
   app.use("/api/admin", adminRouter);
 
