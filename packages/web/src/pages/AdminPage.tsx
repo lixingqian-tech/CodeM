@@ -1,32 +1,22 @@
 import { useState, useEffect } from "react";
 import { api } from "../api.js";
-import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from "recharts";
 
-const RARITY_COLORS: Record<string, string> = { SSR: "#ff4d6d", SR: "#c77dff", R: "#4dabff", N: "#8a85a0" };
-
+// ⚠️ Admin 仪表盘 — 原始版本（无图表、无可视化）
+// 当前只有原始 API 数据的表格展示，没有任何可视化图表。
+// 这是 demo/feature-admin-dashboard 的预埋点：留给演示时让 CodeM 一句话生成可视化仪表盘。
 export default function AdminPage() {
   const [stats, setStats] = useState<any | null>(null);
-  const [trend, setTrend] = useState<any[]>([]);
-  const [rarity, setRarity] = useState<any[]>([]);
   const [players, setPlayers] = useState<any | null>(null);
   const [page, setPage] = useState(1);
-  const [days, setDays] = useState(7);
+  const [rawJson, setRawJson] = useState("");
 
   useEffect(() => {
-    Promise.all([api.getStats(), api.getRevenueTrend(days), api.getRarityDist(), api.getAdminPlayers(1)]).then(
-      ([s, t, r, p]) => {
-        setStats(s);
-        setTrend(t);
-        setRarity(r);
-        setPlayers(p);
-      }
-    );
+    Promise.all([api.getStats(), api.getAdminPlayers(1)]).then(([s, p]) => {
+      setStats(s);
+      setPlayers(p);
+      setRawJson(JSON.stringify(s, null, 2));
+    });
   }, []);
-
-  const refreshTrend = async (d: number) => {
-    setDays(d);
-    setTrend(await api.getRevenueTrend(d));
-  };
 
   const loadPage = async (p: number) => {
     setPage(p);
@@ -37,80 +27,41 @@ export default function AdminPage() {
 
   return (
     <div>
-      <h1 className="page-title">Admin 仪表盘</h1>
+      <h1 className="page-title">Admin</h1>
 
-      <div className="grid grid-3">
-        <div className="stat-card"><div className="stat-label">总玩家数</div><div className="stat-value">{stats.totalPlayers}</div></div>
-        <div className="stat-card"><div className="stat-label">24h 活跃</div><div className="stat-value">{stats.activePlayers24h}</div></div>
-        <div className="stat-card"><div className="stat-label">总收入 (¥)</div><div className="stat-value">{(stats.totalRevenue / 100).toFixed(2)}</div></div>
-        <div className="stat-card"><div className="stat-label">流通钻石</div><div className="stat-value">💎 {stats.totalDiamonds}</div></div>
-        <div className="stat-card"><div className="stat-label">24h 抽卡次数</div><div className="stat-value">{stats.gachaDraws24h}</div></div>
-        <div className="stat-card"><div className="stat-label">24h 战斗次数</div><div className="stat-value">{stats.battles24h}</div></div>
+      <div className="card">
+        <div className="card-title">原始统计数据（GET /api/admin/stats）</div>
+        <table>
+          <tbody>
+            <tr><td>totalPlayers</td><td>{stats.totalPlayers}</td></tr>
+            <tr><td>activePlayers24h</td><td>{stats.activePlayers24h}</td></tr>
+            <tr><td>totalRevenue</td><td>{stats.totalRevenue}</td></tr>
+            <tr><td>totalDiamonds</td><td>{stats.totalDiamonds}</td></tr>
+            <tr><td>gachaDraws24h</td><td>{stats.gachaDraws24h}</td></tr>
+            <tr><td>battles24h</td><td>{stats.battles24h}</td></tr>
+          </tbody>
+        </table>
       </div>
 
       <div className="card">
-        <div className="card-title" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>收入趋势</span>
-          <div>
-            {[7, 14, 30].map((d) => (
-              <button key={d} className={days === d ? "btn" : "btn btn-secondary"} style={{ marginLeft: 4, padding: "4px 10px", fontSize: 12 }} onClick={() => refreshTrend(d)}>{d}天</button>
-            ))}
-          </div>
-        </div>
-        <ResponsiveContainer width="100%" height={280}>
-          <LineChart data={trend}>
-            <XAxis dataKey="date" stroke="#8a85a0" fontSize={12} />
-            <YAxis stroke="#8a85a0" fontSize={12} />
-            <Tooltip contentStyle={{ background: "#1a1825", border: "1px solid #2d2940", borderRadius: 8 }} />
-            <Legend />
-            <Line type="monotone" dataKey="revenue" stroke="#7c5cff" name="收入(分)" strokeWidth={2} />
-            <Line type="monotone" dataKey="diamonds" stroke="#ffb547" name="钻石" strokeWidth={2} />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
-
-      <div className="grid grid-2">
-        <div className="card">
-          <div className="card-title">角色稀有度分布</div>
-          {rarity.length > 0 ? (
-            <ResponsiveContainer width="100%" height={250}>
-              <PieChart>
-                <Pie data={rarity} dataKey="count" nameKey="rarity" cx="50%" cy="50%" outerRadius={80} label={(e: any) => `${e.rarity} ${e.percentage}%`}>
-                  {rarity.map((r) => <Cell key={r.rarity} fill={RARITY_COLORS[r.rarity] ?? "#8a85a0"} />)}
-                </Pie>
-                <Tooltip contentStyle={{ background: "#1a1825", border: "1px solid #2d2940", borderRadius: 8 }} />
-              </PieChart>
-            </ResponsiveContainer>
-          ) : <div className="loading">暂无数据</div>}
-        </div>
-
-        <div className="card">
-          <div className="card-title">稀有度数量</div>
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={rarity}>
-              <XAxis dataKey="rarity" stroke="#8a85a0" fontSize={12} />
-              <YAxis stroke="#8a85a0" fontSize={12} />
-              <Tooltip contentStyle={{ background: "#1a1825", border: "1px solid #2d2940", borderRadius: 8 }} />
-              <Bar dataKey="count" radius={[4, 4, 0, 0]}>
-                {rarity.map((r) => <Cell key={r.rarity} fill={RARITY_COLORS[r.rarity] ?? "#8a85a0"} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <div className="card-title">Raw JSON</div>
+        <pre style={{ background: "var(--bg-elevated)", padding: 12, borderRadius: 8, overflow: "auto", fontSize: 13 }}>
+{rawJson}
+        </pre>
       </div>
 
       {players && (
         <div className="card">
-          <div className="card-title">玩家管理（第 {page} 页，共 {Math.ceil(players.total / players.pageSize)} 页）</div>
+          <div className="card-title">玩家列表（第 {page} 页，共 {Math.ceil(players.total / players.pageSize)} 页）</div>
           <table>
             <thead><tr><th>用户名</th><th>等级</th><th>钻石</th><th>金币</th><th>积分</th><th>公会</th><th>角色数</th></tr></thead>
             <tbody>
               {players.data.map((p: any) => (
                 <tr key={p.id}>
                   <td>{p.username}</td>
-                  <td>Lv.{p.level}</td>
-                  <td>💎 {p.diamonds}</td>
-                  <td>🪙 {p.coins}</td>
+                  <td>{p.level}</td>
+                  <td>{p.diamonds}</td>
+                  <td>{p.coins}</td>
                   <td>{p.rating}</td>
                   <td>{p.guild?.name ?? "—"}</td>
                   <td>{p._count.characters}</td>
@@ -124,6 +75,18 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      <div className="card" style={{ borderColor: "var(--gold)", opacity: 0.7 }}>
+        <div className="card-title" style={{ color: "var(--gold)" }}>💡 可用但未消费的 API</div>
+        <ul style={{ color: "var(--text-dim)", fontSize: 14, paddingLeft: 20, lineHeight: 1.8 }}>
+          <li><code>GET /api/admin/revenue-trend?days=7</code> — 收入趋势（未展示）</li>
+          <li><code>GET /api/admin/rarity-distribution</code> — 角色稀有度分布（未展示）</li>
+          <li><code>GET /api/admin/players?page=1&pageSize=20</code> — 玩家分页（已用表格展示）</li>
+        </ul>
+        <div style={{ color: "var(--text-dim)", fontSize: 13, marginTop: 8 }}>
+          这些 API 已就绪，但前端没有任何可视化图表。等待一句话生成仪表盘 →
+        </div>
+      </div>
     </div>
   );
 }
