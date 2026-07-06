@@ -1,0 +1,193 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// 玩家账号
+model Player {
+  id        String   @id @default(cuid())
+  username  String   @unique
+  level     Int      @default(1)
+  exp       Int      @default(0)
+  coins     Int      @default(1000)
+  diamonds  Int      @default(100)
+  rating    Int      @default(1000) // 竞技场积分
+  guildId   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  characters Character[]
+  gachaLogs  GachaLog[]
+  orders     RechargeOrder[]
+  battles    Battle[]       @relation("AttackerBattles")
+  defenses   Battle[]       @relation("DefenderBattles")
+  guild      Guild?         @relation(fields: [guildId], references: [id])
+
+  @@index([level])
+  @@index([rating])
+}
+
+// 角色模板（配置表）
+model CharacterTemplate {
+  id        String  @id @default(cuid())
+  name      String
+  rarity    String  // N | R | SR | SSR
+  baseAtk   Int
+  baseDef   Int
+  baseHp    Int
+  baseCrit  Float   // 0~1
+  baseCritDmg Float // 倍率
+  skillName String?
+  skillDesc String?
+
+  characters Character[]
+}
+
+// 玩家持有的角色（背包）
+model Character {
+  id          String   @id @default(cuid())
+  playerId    String
+  templateId  String
+  name        String
+  rarity      String
+  level       Int      @default(1)
+  attack      Int
+  defense     Int
+  hp          Int
+  critRate    Float
+  critDamage  Float
+  obtainedAt  DateTime @default(now())
+
+  player          Player            @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  template        CharacterTemplate @relation(fields: [templateId], references: [id])
+  attackBattles   Battle[]          @relation("AttackerChars")
+  defenderBattles Battle[]          @relation("DefenderChars")
+
+  @@index([playerId])
+  @@index([rarity])
+}
+
+// 抽卡池
+model GachaPool {
+  id          String   @id @default(cuid())
+  name        String
+  costPerDraw Int      @default(120) // 钻石
+  currency    String   @default("diamond")
+  rateN       Float    @default(0.60)
+  rateR       Float    @default(0.27)
+  rateSR      Float    @default(0.10)
+  rateSSR     Float    @default(0.03)
+  pityThreshold Int    @default(90) // 保底抽数
+  bannerEndsAt DateTime
+  createdAt   DateTime @default(now())
+
+  logs GachaLog[]
+}
+
+// 抽卡记录
+model GachaLog {
+  id        String   @id @default(cuid())
+  playerId  String
+  poolId    String
+  characterName String
+  rarity    String
+  isNew     Boolean  @default(true)
+  pityCounter Int    @default(0)
+  createdAt DateTime @default(now())
+
+  player Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  pool   GachaPool @relation(fields: [poolId], references: [id])
+
+  @@index([playerId])
+  @@index([poolId])
+  @@index([createdAt])
+}
+
+// 战斗记录
+model Battle {
+  id           String   @id @default(cuid())
+  type         String   @default("pvp") // pvp | pve
+  attackerId   String   // player id
+  defenderId   String?  // player id (pvp) or stage label (pve)
+  attackerCharId String
+  defenderCharId String?
+  winner       String   // attacker | defender
+  totalTurns   Int
+  expGained    Int      @default(0)
+  coinsGained  Int      @default(0)
+  attackerRatingChange Int @default(0)
+  defenderRatingChange Int @default(0)
+  logJson      String   // JSON 序列化的 BattleLogEntry[]
+  createdAt    DateTime @default(now())
+
+  attacker      Player    @relation("AttackerBattles", fields: [attackerId], references: [id])
+  defender      Player?   @relation("DefenderBattles", fields: [defenderId], references: [id])
+  attackerChar  Character @relation("AttackerChars", fields: [attackerCharId], references: [id])
+  defenderChar Character? @relation("DefenderChars", fields: [defenderCharId], references: [id])
+
+  @@index([attackerId])
+  @@index([createdAt])
+}
+
+// 排行榜快照（缓存）
+model RankingSnapshot {
+  id        String   @id @default(cuid())
+  type      String   // level | power | arena
+  rank      Int
+  playerId  String
+  username  String
+  level     Int
+  score     Int
+  guildName String?
+  updatedAt DateTime @default(now())
+
+  @@unique([type, playerId])
+  @@index([type, rank])
+}
+
+// 公会
+model Guild {
+  id         String   @id @default(cuid())
+  name       String   @unique
+  leaderId   String
+  level      Int      @default(1)
+  maxMembers Int      @default(50)
+  fund       Int      @default(0) // 公会资金
+  createdAt  DateTime @default(now())
+
+  members Player[]
+
+  @@index([leaderId])
+}
+
+// 充值订单
+model RechargeOrder {
+  id        String    @id @default(cuid())
+  playerId  String
+  productId String
+  amountCny Int       // 分
+  diamonds  Int       // 获得钻石数
+  status    String    @default("pending") // pending | paid | failed | refunded
+  createdAt DateTime  @default(now())
+  paidAt    DateTime?
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// 充值商品配置
+model RechargeProduct {
+  id        String @id @default(cuid())
+  name      String
+  amountCny Int    // 分
+  diamonds  Int
+  bonus     Int    @default(0) // 额外赠送
+  active    Boolean @default(true)
+}
