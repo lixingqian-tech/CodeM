@@ -1,0 +1,22 @@
+{
+  "name": "codem-multirrole-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CodeM 多角色演示项目 — 游戏服务端（抽卡/MMO）",
+  "scripts": {
+    "dev": "pnpm --filter @codem/server dev & pnpm --filter @codem/web dev",
+    "dev:server": "pnpm --filter @codem/server dev",
+    "dev:web": "pnpm --filter @codem/web dev",
+    "build": "pnpm -r build",
+    "db:setup": "pnpm --filter @codem/server db:setup",
+    "db:reset": "pnpm --filter @codem/server db:reset",
+    "seed": "pnpm --filter @codem/server seed",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "engines": {
+    "node": ">=20",
+    "pnpm": ">=9"
+  },
+  "packageManager": "pnpm@10.30.3"
+}
