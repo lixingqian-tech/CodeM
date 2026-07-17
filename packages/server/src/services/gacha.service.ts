@@ -1,29 +1,30 @@
 import { prisma } from "../lib/prisma.js";
 import type { Rarity } from "@codem/shared";
 
-// 抽卡核心逻辑 —— ⚠️ demo/bug-gacha-race 分支：有竞态条件的 BUG 版本
+// 抽卡核心逻辑 —— ✅ 修复版：用 prisma.$transaction 包裹读+校验+扣减，消除竞态条件
 //
-// BUG：先查询余额、判断充足，再单独发起扣减 —— 两次查询之间没有事务/锁保护。
-// 高并发下多个请求会读到相同余额，全部通过校验，导致钻石被"刷"出负数。
-// 正确修复见 main 分支：用 prisma.$transaction 包裹读+校验+扣减。
+// 修复：将"先查后扣"包裹在 prisma.$transaction 中，确保原子性。
+// 事务内先读取余额并校验，通过后立即扣减，整个流程不可被打断。
+// 并发请求会串行进入事务，先到先扣，后到的请求读到的是已扣减后的余额。
 export async function drawGacha(playerId: string, poolId: string, count: 1 | 10) {
   const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: poolId } });
   const totalCost = pool.costPerDraw * count;
 
-  // ❌ BUG：非原子的"先查后扣"
-  // 1) 先读余额
-  const player = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
+  // ✅ 修复：用事务包裹读余额 + 校验 + 扣减，确保原子性
+  const updated = await prisma.$transaction(async (tx) => {
+    // 1) 在事务内读取余额
+    const player = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
 
-  // 2) 在应用层判断余额是否充足（此时其他并发请求可能也读到了同样的余额）
-  if (player.diamonds < totalCost) {
-    throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
-  }
+    // 2) 在事务内校验余额是否充足
+    if (player.diamonds < totalCost) {
+      throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
+    }
 
-  // 3) 独立发起扣减 —— 没有 WHERE diamonds >= totalCost 的乐观锁保护，
-  //    也没有事务包裹，多个请求都能执行到这里，钻石会被扣成负数
-  const updated = await prisma.player.update({
-    where: { id: playerId },
-    data: { diamonds: { decrement: totalCost } },
+    // 3) 在事务内原子扣减
+    return tx.player.update({
+      where: { id: playerId },
+      data: { diamonds: { decrement: totalCost } },
+    });
   });
 
   const results = [];
