@@ -1,31 +1,53 @@
 import { prisma } from "../lib/prisma.js";
 import type { Rarity } from "@codem/shared";
 
-// 抽卡核心逻辑 —— ⚠️ demo/bug-gacha-race 分支：有竞态条件的 BUG 版本
+// 抽卡核心逻辑 —— 修复版：用事务 + 乐观锁消除「先查后扣」竞态
 //
-// BUG：先查询余额、判断充足，再单独发起扣减 —— 两次查询之间没有事务/锁保护。
-// 高并发下多个请求会读到相同余额，全部通过校验，导致钻石被"刷"出负数。
-// 正确修复见 main 分支：用 prisma.$transaction 包裹读+校验+扣减。
+// 修复：把「读余额 + 校验 + 扣减」三步放进 prisma.$transaction，
+// 扣减时在 where 上加 diamonds >= totalCost 的乐观锁条件。
+// 高并发下若余额已被其他请求扣到不足，update 会因 where 不匹配
+// 抛出 P2025（或 P2016），据此转成「钻石不足」错误，保证钻石不会变负数。
 export async function drawGacha(playerId: string, poolId: string, count: 1 | 10) {
   const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: poolId } });
   const totalCost = pool.costPerDraw * count;
 
-  // ❌ BUG：非原子的"先查后扣"
-  // 1) 先读余额
-  const player = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
+  // ✅ 原子的「读余额 + 校验 + 扣减」：事务 + 乐观锁
+  // 在事务内用 update 的 where 子句带 diamonds >= totalCost 条件做乐观锁，
+  // 不满足条件的并发请求会抛 P2025（记录不匹配 where）→ 转成「钻石不足」。
+  // SQLite 并发写会互相阻塞，给足事务超时避免「Transaction already closed」。
+  const updated = await prisma.$transaction(
+    async (tx) => {
+    // 读余额用于错误信息语义（与原错误信息保持一致）
+    const player = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
 
-  // 2) 在应用层判断余额是否充足（此时其他并发请求可能也读到了同样的余额）
-  if (player.diamonds < totalCost) {
-    throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
-  }
+    if (player.diamonds < totalCost) {
+      throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
+    }
 
-  // 3) 独立发起扣减 —— 没有 WHERE diamonds >= totalCost 的乐观锁保护，
-  //    也没有事务包裹，多个请求都能执行到这里，钻石会被扣成负数
-  const updated = await prisma.player.update({
-    where: { id: playerId },
-    data: { diamonds: { decrement: totalCost } },
-  });
+    // 乐观锁扣减：where 带 diamonds >= totalCost。
+    // 并发下若余额已被扣到不足，update 不会命中任何行，
+    // Prisma 会抛出 P2025（"An operation failed because it depends on
+    // one or more records that were required but not found"）。
+    try {
+      return await tx.player.update({
+        where: { id: playerId, diamonds: { gte: totalCost } },
+        data: { diamonds: { decrement: totalCost } },
+      });
+    } catch (e: any) {
+      // P2025: where 条件未命中（余额已被并发请求扣到不足）
+      // P2016: 记录不存在 / 条件不满足的变异
+      if (e?.code === "P2025" || e?.code === "P2016") {
+        // 重新读一次最新余额用于错误信息（保持原语义）
+        const latest = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
+        throw new Error(`钻石不足：需要 ${totalCost}，当前 ${latest.diamonds}`);
+      }
+      throw e;
+    }
+  },
+{ timeout: 15000, maxWait: 20000 }
+  );
 
+  // 抽卡结果生成保持在事务外，避免长事务
   const results = [];
   for (let i = 0; i < count; i++) {
     const rarity = rollRarity(pool.rateN, pool.rateR, pool.rateSR, pool.rateSSR);

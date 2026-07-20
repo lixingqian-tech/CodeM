@@ -2,10 +2,10 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { prisma } from "../src/lib/prisma.js";
 import { drawGacha } from "../src/services/gacha.service.js";
 
-// 并发抽卡测试 —— demo/bug-gacha-race 分支：BUG 版本
-// 这个测试故意断言"bug 存在"：并发下会超额成功，钻石被刷。
-// 修复后（main 分支）该测试会失败 —— 因为不再有 bug。
-describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
+// 并发抽卡测试 —— 修复版：严格断言并发安全
+// 修复后（fix/gacha-race-7357098668）：事务 + 乐观锁保证
+// 成功次数 <= 理论上限、钻石不会被扣成负数、扣减量与成功次数一致。
+describe("抽卡并发安全（修复版：事务 + 乐观锁）", () => {
   let playerId: string;
 
   beforeAll(async () => {
@@ -15,7 +15,7 @@ describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
     playerId = player.id;
   });
 
-  it("并发 10 次单抽，会出现超额成功或钻石超扣（BUG）", async () => {
+  it("并发 10 次单抽：不超额、不负数、扣减量一致", async () => {
     const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: "standard" } });
     const cost = pool.costPerDraw; // 120
     const before = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
@@ -33,27 +33,25 @@ describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
 
     const after = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
 
-    // 💡 在 BUG 版本下，由于"先查后扣"没有事务保护，
-    // 多个请求会读到相同余额并全部通过校验，导致成功次数 > 理论上限，
-    // 或钻石被扣成负数。
-    //
-    // 注意：由于 sqlite 的事务隔离与并发调度，这个 bug 可能在某些
-    // 运行时下表现为"偶尔复现"。测试用宽松断言：
+    // 10 次请求都有明确结果（成功或失败）
     expect(failures.length + successes.length).toBe(10);
 
-    // 关键 BUG 断言（至少满足其一）：
-    const overSuccess = successes.length > maxAllowed;
-    const negativeDiamonds = after.diamonds < 0;
-    const overDeduct = diamondsBefore - after.diamonds > successes.length * cost;
+    // 核心断言 1：成功次数不得超过理论上限
+    expect(successes.length).toBeLessThanOrEqual(maxAllowed);
 
-    // 在真实竞态下至少有一个为 true；如果环境隔离太强都没触发，
-    // 至少保证扣减量与成功次数一致（说明没超扣，但也意味着没复现）
-    if (!overSuccess && !negativeDiamonds && !overDeduct) {
+    // 核心断言 2：钻石绝不会被扣成负数
+    expect(after.diamonds).toBeGreaterThanOrEqual(0);
+
+    // 核心断言 3：实际扣减量 === 成功次数 × 单抽花费（无超扣、无少扣）
+    expect(diamondsBefore - after.diamonds).toBe(successes.length * cost);
+
+    // 并发隔离较强时，可能恰好串行化全部成功（successes === maxAllowed），
+    // 此时也属正常；只要不超额、不负数、扣减一致即通过。
+    if (successes.length < maxAllowed) {
       console.warn(
-        `⚠️ 本次未复现竞态（环境隔离较强）：成功 ${successes.length}/${maxAllowed}，` +
-          `剩余 ${after.diamonds}，扣除 ${diamondsBefore - after.diamonds}`
+        `ℹ️ 部分请求因并发乐观锁被拒（正常）：成功 ${successes.length}/${maxAllowed}，` +
+          `失败 ${failures.length}，剩余 ${after.diamonds}`
       );
     }
-    expect(successes.length).toBeLessThanOrEqual(10);
   });
 });
