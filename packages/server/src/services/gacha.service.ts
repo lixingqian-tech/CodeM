@@ -1,31 +1,48 @@
 import { prisma } from "../lib/prisma.js";
 import type { Rarity } from "@codem/shared";
 
-// 抽卡核心逻辑 —— ⚠️ demo/bug-gacha-race 分支：有竞态条件的 BUG 版本
+// 抽卡核心逻辑 —— ✅ 修复版：事务 + 乐观锁（条件更新），杜绝并发刷钻石
 //
-// BUG：先查询余额、判断充足，再单独发起扣减 —— 两次查询之间没有事务/锁保护。
-// 高并发下多个请求会读到相同余额，全部通过校验，导致钻石被"刷"出负数。
-// 正确修复见 main 分支：用 prisma.$transaction 包裹读+校验+扣减。
+// 修复要点：
+// 1. 用 prisma.$transaction 包裹「读余额 + 校验 + 扣减」，使三步原子化。
+// 2. 扣减改用 tx.$executeRaw 执行条件 UPDATE（WHERE diamonds >= totalCost），
+//    通过 affected_rows===1 实现乐观锁；为 0 时抛「钻石不足或并发竞争」错误。
+// 3. 事务内读取最新余额用 tx.player.findUniqueOrThrow（走事务连接）。
+// 4. 抽卡结果生成（roll/pick/create）放在事务外，避免长事务。
+// 5. 事务配置 { timeout: 15000, maxWait: 20000 }。
 export async function drawGacha(playerId: string, poolId: string, count: 1 | 10) {
   const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: poolId } });
   const totalCost = pool.costPerDraw * count;
 
-  // ❌ BUG：非原子的"先查后扣"
-  // 1) 先读余额
-  const player = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
+  // ✅ 事务保护「读 + 校验 + 扣减」三步，原子化
+  const updated = await prisma.$transaction(
+    async (tx) => {
+      // 1) 事务内读取最新余额（走事务连接，确保读到一致快照）
+      const player = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
 
-  // 2) 在应用层判断余额是否充足（此时其他并发请求可能也读到了同样的余额）
-  if (player.diamonds < totalCost) {
-    throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
-  }
+      // 2) 应用层预校验（给出更友好的错误信息）
+      if (player.diamonds < totalCost) {
+        throw new Error(`钻石不足：需要 ${totalCost}，当前 ${player.diamonds}`);
+      }
 
-  // 3) 独立发起扣减 —— 没有 WHERE diamonds >= totalCost 的乐观锁保护，
-  //    也没有事务包裹，多个请求都能执行到这里，钻石会被扣成负数
-  const updated = await prisma.player.update({
-    where: { id: playerId },
-    data: { diamonds: { decrement: totalCost } },
-  });
+      // 3) 乐观锁扣减：条件 UPDATE —— 只有余额仍 >= totalCost 时才会扣减。
+      //    Prisma 的 update 不支持在 where 里对非唯一字段（diamonds）加条件，
+      //    故改用 $executeRaw，通过 affected_rows===1 判断是否扣减成功。
+      const result = await tx.$executeRaw`UPDATE Player SET diamonds = diamonds - ${totalCost} WHERE id = ${playerId} AND diamonds >= ${totalCost}`;
 
+      if (result !== 1) {
+        // 并发竞争下：本事务校验通过，但其他事务已先扣减导致余额不再充足
+        throw new Error("钻石不足或并发竞争，请重试");
+      }
+
+      // 4) 返回扣减后的最新余额（事务内回读）
+      const refreshed = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
+      return refreshed;
+    },
+    { timeout: 15000, maxWait: 20000 }
+  );
+
+  // 事务外生成抽卡结果，避免长事务
   const results = [];
   for (let i = 0; i < count; i++) {
     const rarity = rollRarity(pool.rateN, pool.rateR, pool.rateSR, pool.rateSSR);
