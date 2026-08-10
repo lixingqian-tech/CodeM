@@ -1,11 +1,15 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { prisma } from "../src/lib/prisma.js";
 import { drawGacha } from "../src/services/gacha.service.js";
 
-// 并发抽卡测试 —— demo/bug-gacha-race 分支：BUG 版本
-// 这个测试故意断言"bug 存在"：并发下会超额成功，钻石被刷。
-// 修复后（main 分支）该测试会失败 —— 因为不再有 bug。
-describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
+// 并发抽卡测试 —— ✅ 修复版：断言"并发安全"
+// 修复后，事务 + 乐观锁保证：并发抽卡不会导致钻石变负数、不会超额扣减。
+//
+// 注意：SQLite 是单写入者模型，高并发下部分事务可能因写锁冲突而失败
+// （抛出事务级错误而非"钻石不足"）。这些失败是安全的 —— 事务回滚，
+// 钻石未被扣减。测试将所有失败（含"钻石不足"和事务冲突）统一视为
+// "未成功扣减"，只验证核心安全不变式。
+describe("抽卡并发安全（修复版 — 事务 + 乐观锁）", () => {
   let playerId: string;
 
   beforeAll(async () => {
@@ -15,14 +19,21 @@ describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
     playerId = player.id;
   });
 
-  it("并发 10 次单抽，会出现超额成功或钻石超扣（BUG）", async () => {
+  beforeEach(async () => {
+    // 每个测试前重置钻石到 1000，保证测试隔离
+    await prisma.player.update({
+      where: { id: playerId },
+      data: { diamonds: 1000 },
+    });
+  });
+
+  it("并发 10 次单抽（余额仅够 8 次），钻石不会被扣成负数", async () => {
     const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: "standard" } });
     const cost = pool.costPerDraw; // 120
-    const before = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
-    const diamondsBefore = before.diamonds;
-    const maxAllowed = Math.floor(diamondsBefore / cost); // 理论上限
+    const diamondsBefore = 1000;
+    const maxAllowed = Math.floor(diamondsBefore / cost); // 8
 
-    // 并发发起 10 次抽卡
+    // 并发发起 10 次抽卡（超出余额上限）
     const promises = Array.from({ length: 10 }, () =>
       drawGacha(playerId, pool.id, 1).catch((e) => ({ error: e.message }))
     );
@@ -33,27 +44,51 @@ describe("抽卡并发安全（demo/bug-gacha-race BUG 版本）", () => {
 
     const after = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
 
-    // 💡 在 BUG 版本下，由于"先查后扣"没有事务保护，
-    // 多个请求会读到相同余额并全部通过校验，导致成功次数 > 理论上限，
-    // 或钻石被扣成负数。
-    //
-    // 注意：由于 sqlite 的事务隔离与并发调度，这个 bug 可能在某些
-    // 运行时下表现为"偶尔复现"。测试用宽松断言：
-    expect(failures.length + successes.length).toBe(10);
+    // ✅ 关键安全断言 1：钻石不会被扣成负数
+    expect(after.diamonds).toBeGreaterThanOrEqual(0);
 
-    // 关键 BUG 断言（至少满足其一）：
-    const overSuccess = successes.length > maxAllowed;
-    const negativeDiamonds = after.diamonds < 0;
-    const overDeduct = diamondsBefore - after.diamonds > successes.length * cost;
+    // ✅ 关键安全断言 2：成功次数不超过理论上限（不会超额成功）
+    expect(successes.length).toBeLessThanOrEqual(maxAllowed);
 
-    // 在真实竞态下至少有一个为 true；如果环境隔离太强都没触发，
-    // 至少保证扣减量与成功次数一致（说明没超扣，但也意味着没复现）
-    if (!overSuccess && !negativeDiamonds && !overDeduct) {
-      console.warn(
-        `⚠️ 本次未复现竞态（环境隔离较强）：成功 ${successes.length}/${maxAllowed}，` +
-          `剩余 ${after.diamonds}，扣除 ${diamondsBefore - after.diamonds}`
-      );
-    }
-    expect(successes.length).toBeLessThanOrEqual(10);
-  });
+    // ✅ 关键安全断言 3：总扣减量 = 成功次数 × 单次花费（没有超额扣减）
+    const totalDeducted = diamondsBefore - after.diamonds;
+    expect(totalDeducted).toBe(successes.length * cost);
+
+    // ✅ 成功 + 失败 = 总请求数
+    expect(successes.length + failures.length).toBe(10);
+  }, 60000);
+
+  it("并发 20 次单抽（余额仅够 8 次），不会超额扣减钻石", async () => {
+    const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: "standard" } });
+    const cost = pool.costPerDraw; // 120
+    const diamondsBefore = 1000;
+    const maxAllowed = Math.floor(diamondsBefore / cost); // 8
+
+    // 并发发起 20 次抽卡
+    const promises = Array.from({ length: 20 }, () =>
+      drawGacha(playerId, pool.id, 1).catch((e) => ({ error: e.message }))
+    );
+    const results = await Promise.all(promises);
+
+    const successes = results.filter((r) => !("error" in r));
+    const failures = results.filter((r) => "error" in r);
+
+    const after = await prisma.player.findUniqueOrThrow({ where: { id: playerId } });
+
+    // ✅ 钻石不为负
+    expect(after.diamonds).toBeGreaterThanOrEqual(0);
+
+    // ✅ 成功次数不超过上限
+    expect(successes.length).toBeLessThanOrEqual(maxAllowed);
+
+    // ✅ 扣减量精确等于成功次数 × 花费
+    const totalDeducted = diamondsBefore - after.diamonds;
+    expect(totalDeducted).toBe(successes.length * cost);
+
+    // ✅ 剩余钻石 = 初始 - 扣减量
+    expect(after.diamonds).toBe(diamondsBefore - successes.length * cost);
+
+    // ✅ 所有请求都有结果（成功或失败）
+    expect(successes.length + failures.length).toBe(20);
+  }, 60000);
 });
