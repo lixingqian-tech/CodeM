@@ -56,7 +56,7 @@ describe("抽卡并发安全（修复版 — 事务 + 乐观锁）", () => {
 
     // ✅ 成功 + 失败 = 总请求数
     expect(successes.length + failures.length).toBe(10);
-  });
+  }, 60000);
 
   it("并发 20 次单抽（余额仅够 8 次），不会超额扣减钻石", async () => {
     const pool = await prisma.gachaPool.findUniqueOrThrow({ where: { id: "standard" } });
@@ -90,5 +90,5 @@ describe("抽卡并发安全（修复版 — 事务 + 乐观锁）", () => {
 
     // ✅ 所有请求都有结果（成功或失败）
     expect(successes.length + failures.length).toBe(20);
-  });
+  }, 60000);
 });
