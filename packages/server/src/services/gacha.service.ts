@@ -14,6 +14,7 @@ export async function drawGacha(playerId: string, poolId: string, count: 1 | 10)
   const totalCost = pool.costPerDraw * count;
 
   // ✅ 修复：用事务包裹整个抽卡流程 + 原子条件扣减，避免竞态
+  // 增加超时和 maxWait，避免 SQLite 并发下事务被过早回滚
   const result = await prisma.$transaction(async (tx) => {
     // 读取玩家余额（事务内）
     const player = await tx.player.findUniqueOrThrow({ where: { id: playerId } });
@@ -68,7 +69,10 @@ export async function drawGacha(playerId: string, poolId: string, count: 1 | 10)
     }
 
     return { player: updated, results };
-  });
+  }, {
+timeout: 30000,
+  maxWait: 30000,
+});
 
   return result;
 }
